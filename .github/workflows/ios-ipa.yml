@@ -1,0 +1,62 @@
+# Compila un .ipa SIN FIRMAR en una Mac de GitHub y lo publica como Release.
+# Se firma después al instalarlo (Sideloadly, AltStore, eSign, etc.).
+name: iOS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Generar proyecto iOS
+        run: npx expo prebuild -p ios --clean
+        env:
+          CI: 1
+
+      - name: Compilar (sin firma)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace EALU.xcworkspace -scheme EALU -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/EALU.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tail -n 200
+
+      - name: Armar EALU.ipa
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          cp -R EALU.xcarchive/Products/Applications/EALU.app Payload/
+          zip -qry EALU.ipa Payload
+          ls -lh EALU.ipa
+
+      - name: Publicar Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          gh release create "ios-v$VERSION-$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/EALU.ipa" \
+            --title "EALU $VERSION para iPhone (build $GITHUB_RUN_NUMBER)" \
+            --notes "IPA sin firmar. Instalalo con Sideloadly, AltStore o similar, que lo firman con tu Apple ID."
